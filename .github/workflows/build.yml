@@ -1,28 +1,23 @@
-# Builds librist + mbedTLS as static libraries for the platforms the Basis Media
-# Player's optional RIST transport links against (-DBASIS_WITH_RIST=ON). Manual
-# trigger. Leaving release_tag empty does an artifacts-only dry run; setting it
-# publishes a GitHub Release with per-platform zips attached.
-#
-# Starting scaffold: the librist<->mbedTLS Meson wiring and the exact output lib
-# names/paths depend on the pinned versions — see the TODO(verify) markers.
-name: Build librist + mbedTLS statics
+# Builds librist as a static library for the platforms the Basis Media Player's
+# optional RIST transport links against (-DBASIS_WITH_RIST=ON). librist vendors
+# its own mbedTLS ("builtin mbedtls code") and links it into librist.a, so there
+# is nothing else to ship — the consumer links a single archive. Manual trigger;
+# leaving release_tag empty does an artifacts-only dry run, setting it publishes a
+# GitHub Release with per-platform zips attached.
+name: Build librist statics
 
 on:
   workflow_dispatch:
     inputs:
       librist_ref:
-        description: "librist git tag"
+        description: "librist git tag (must match what basis_rist.c targets)"
         default: "v0.2.11"
-      mbedtls_ref:
-        description: "mbedTLS git tag (3.x LTS)"
-        default: "v3.6.2"
       release_tag:
         description: "If set, publish a GitHub Release with this tag (empty = artifacts-only dry run)"
         default: ""
 
 env:
   LIBRIST_REPO: https://code.videolan.org/rist/librist.git
-  MBEDTLS_REPO: https://github.com/Mbed-TLS/mbedtls.git
 
 jobs:
   windows-x64:
@@ -32,35 +27,23 @@ jobs:
         with:
           arch: x64
       - run: pip install meson ninja
-      - name: Clone sources
+      - name: Clone librist
         shell: bash
+        run: git clone --depth 1 -b "${{ inputs.librist_ref }}" "$LIBRIST_REPO" librist
+      - name: Build librist (static, /MD to match basis_media_native)
         run: |
-          git clone --depth 1 -b "${{ inputs.mbedtls_ref }}" --recursive "$MBEDTLS_REPO" mbedtls
-          git clone --depth 1 -b "${{ inputs.librist_ref }}" "$LIBRIST_REPO" librist
-      - name: Build mbedTLS (static, /MT)
-        run: |
-          cmake -S mbedtls -B mbedtls/build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-            -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF `
-            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_INSTALL_PREFIX="$PWD/prefix"
-          cmake --build mbedtls/build --config Release
-          cmake --install mbedtls/build
-      - name: Build librist (static)
-        env:
-          PKG_CONFIG_PATH: "${{ github.workspace }}/prefix/lib/pkgconfig"
-        run: |
-          # TODO(verify): how the pinned librist consumes a prebuilt mbedTLS
-          # (pkg-config vs a -Duse_mbedtls= option vs a meson subproject).
-          meson setup librist/build librist --default-library=static --buildtype=release -Db_vscrt=mt
+          # No external mbedTLS: librist builds its bundled copy and links it in.
+          # Default release CRT is /MD, matching basis_media_native's default.
+          meson setup librist/build librist --default-library=static --buildtype=release
           ninja -C librist/build
       - name: Assemble
         shell: bash
         run: |
           mkdir -p out/win-x64 out/include/librist out/licenses
-          cp librist/build/*.lib out/win-x64/ || true   # TODO(verify): rist.lib name/path
-          cp prefix/lib/*.lib out/win-x64/
-          cp librist/include/librist/*.h out/include/librist/ || true  # TODO(verify): header path
+          cp librist/build/librist.a out/win-x64/rist.lib   # meson names it librist.a even on MSVC; rename so find_library(rist) resolves it
+          cp librist/include/librist/*.h out/include/librist/
           cp librist/COPYING out/licenses/librist-LICENSE.txt 2>/dev/null || true
-          cp mbedtls/LICENSE out/licenses/mbedtls-LICENSE.txt 2>/dev/null || true
+          cp librist/contrib/mbedtls/LICENSE out/licenses/mbedtls-LICENSE.txt 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         with:
           name: rist-statics-win-x64
@@ -73,19 +56,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build
           pip install meson
-      - name: Clone sources
-        run: |
-          git clone --depth 1 -b "${{ inputs.mbedtls_ref }}" --recursive "$MBEDTLS_REPO" mbedtls
-          git clone --depth 1 -b "${{ inputs.librist_ref }}" "$LIBRIST_REPO" librist
-      - name: Build mbedTLS (NDK arm64, static)
-        run: |
-          cmake -S mbedtls -B mbedtls/build -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DCMAKE_BUILD_TYPE=Release \
-            -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF \
-            -DCMAKE_INSTALL_PREFIX="$PWD/prefix"
-          cmake --build mbedtls/build
-          cmake --install mbedtls/build
+      - name: Clone librist
+        run: git clone --depth 1 -b "${{ inputs.librist_ref }}" "$LIBRIST_REPO" librist
       - name: Build librist (NDK arm64, static)
         run: |
           TC="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -101,18 +73,15 @@ jobs:
           cpu = 'aarch64'
           endian = 'little'
           EOF
-          export PKG_CONFIG_PATH="$PWD/prefix/lib/pkgconfig"
-          # TODO(verify): same librist<->mbedTLS wiring question as the Windows job.
           meson setup librist/build librist --cross-file android-arm64.ini --default-library=static --buildtype=release
           ninja -C librist/build
       - name: Assemble
         run: |
           mkdir -p out/android-arm64 out/include/librist out/licenses
-          cp librist/build/*.a out/android-arm64/ || true   # TODO(verify): librist.a name/path
-          cp prefix/lib/*.a out/android-arm64/
-          cp librist/include/librist/*.h out/include/librist/ || true  # TODO(verify): header path
+          cp librist/build/librist.a out/android-arm64/librist.a
+          cp librist/include/librist/*.h out/include/librist/
           cp librist/COPYING out/licenses/librist-LICENSE.txt 2>/dev/null || true
-          cp mbedtls/LICENSE out/licenses/mbedtls-LICENSE.txt 2>/dev/null || true
+          cp librist/contrib/mbedtls/LICENSE out/licenses/mbedtls-LICENSE.txt 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         with:
           name: rist-statics-android-arm64
@@ -140,4 +109,4 @@ jobs:
           gh release create "${{ inputs.release_tag }}" artifacts/*.zip \
             --repo "${{ github.repository }}" \
             --title "${{ inputs.release_tag }}" \
-            --notes "Static librist ${{ inputs.librist_ref }} + mbedTLS ${{ inputs.mbedtls_ref }} for basis_media_native (BASIS_WITH_RIST). Unzip into the Basis Media Player's Native~/third_party/."
+            --notes "Static librist ${{ inputs.librist_ref }} (mbedTLS bundled) for basis_media_native (BASIS_WITH_RIST). Unzip into the Basis Media Player's Native~/third_party/."

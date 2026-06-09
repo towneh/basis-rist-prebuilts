@@ -39,12 +39,15 @@ into the player's `Native~/third_party/`:
 ```
 Native~/third_party/
   include/librist/*.h
-  win-x64/        rist.lib  mbedtls.lib  mbedx509.lib  mbedcrypto.lib
-  android-arm64/  librist.a libmbedtls.a libmbedx509.a libmbedcrypto.a
+  win-x64/        rist.lib     (librist; mbedTLS bundled inside)
+  android-arm64/  librist.a    (librist; mbedTLS bundled inside)
 ```
 
 then build `basis_media_native` with `-DBASIS_WITH_RIST=ON`. See that folder's
 `README.md` in the Basis repo for the layout contract.
+
+librist vendors its own mbedTLS and links it into the archive, so a single library
+per platform is all that ships — the consumer links only `rist`.
 
 ## Licensing
 
